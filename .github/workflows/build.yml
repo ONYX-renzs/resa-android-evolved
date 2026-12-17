@@ -1,0 +1,85 @@
+name: APK 32-bit
+
+on:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - name: Git settings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Android tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pip install pillow
+          & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "ndk;29.0.14206865" "cmake;3.31.6"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Android" | Out-Null
+          if (-not (Test-Path "$env:LOCALAPPDATA\Android\Sdk")) {
+            New-Item -ItemType Junction -Path "$env:LOCALAPPDATA\Android\Sdk" -Target $env:ANDROID_HOME | Out-Null
+          }
+
+      - name: Game engine and libraries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          git clone https://github.com/Almamu/sa_modern upstream/sa_modern
+          git -C upstream/sa_modern checkout c529eb8
+          git -C upstream/sa_modern apply ../../patches/sa_modern/0001-resa-android.patch
+          git clone --depth 1 -b SDL2 https://github.com/libsdl-org/SDL upstream/SDL2
+          git clone --depth 1 -b 1.24.3 https://github.com/kcat/openal-soft upstream/openal-soft
+
+          $p = "$env:USERPROFILE\.conan2\p"
+          git clone --depth 1 -b v1.3.5 https://github.com/xiph/ogg "$p\ogg\s\src"
+          git clone --depth 1 -b v1.3.7 https://github.com/xiph/vorbis "$p\vorbi\s\src"
+          $inc = "$p\b\ogg\p\include\ogg"
+          New-Item -ItemType Directory -Force $inc | Out-Null
+          Copy-Item "$p\ogg\s\src\include\ogg\*.h" $inc
+          @(
+            '#pragma once'
+            '#include <stdint.h>'
+            'typedef int16_t ogg_int16_t;'
+            'typedef uint16_t ogg_uint16_t;'
+            'typedef int32_t ogg_int32_t;'
+            'typedef uint32_t ogg_uint32_t;'
+            'typedef int64_t ogg_int64_t;'
+            'typedef uint64_t ogg_uint64_t;'
+          ) | Set-Content "$inc\config_types.h"
+
+      - name: Build game
+        run: python -I tools/sa_android.py --abi armeabi-v7a --jobs 4
+
+      - name: Make APK
+        run: python -I tools/build_sa_apk.py --abi armeabi-v7a
+
+      - name: Save APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: reSA-32bit-apk
+          path: dist/reSA-sa-armv7-debug.apk
+          if-no-files-found: error
+
+      - name: Save error log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: error-log
+          path: .build/sa-android-v7a/ninja.log.txt
+          if-no-files-found: ignore
