@@ -621,10 +621,41 @@ int BuscarClave(const std::vector<std::string> &lineas, int seccion, const char 
     return -1;
 }
 
+// Cache de los .ini: los scripts leen su configuracion cada fotograma (menus de trucos, mods con opciones) y
+// abrir y analizar el archivo entero en cada orden hundia los FPS en el movil. Se vuelve a leer solo si el
+// archivo cambio en disco (fecha o tamano) o si lo escribe una orden de aqui.
+struct IniEnCache {
+    std::vector<std::string> lineas;
+    bool crlf;
+    time_t fecha;
+    off_t tam;
+    bool existe;
+};
+static std::map<std::string, IniEnCache> inis;
+
+static IniEnCache &CargarIni(const std::string &ruta)
+{
+    struct stat st;
+    bool hay = stat(ruta.c_str(), &st) == 0;
+    std::map<std::string, IniEnCache>::iterator it = inis.find(ruta);
+    if (it != inis.end()) {
+        IniEnCache &c = it->second;
+        if (hay == c.existe && (!hay || (c.fecha == st.st_mtime && c.tam == st.st_size)))
+            return c;
+    }
+    if (inis.size() > 64)
+        inis.clear();
+    IniEnCache &c = inis[ruta];
+    c.lineas = LeerLineas(ruta, &c.crlf);
+    c.existe = hay;
+    c.fecha = hay ? st.st_mtime : 0;
+    c.tam = hay ? st.st_size : 0;
+    return c;
+}
+
 bool LeerIni(const char *archivo, const char *seccion, const char *clave, std::string *valor)
 {
-    bool crlf;
-    std::vector<std::string> lineas = LeerLineas(Ruta(archivo), &crlf);
+    const std::vector<std::string> &lineas = CargarIni(Ruta(archivo)).lineas;
     int s = BuscarSeccion(lineas, seccion), fin;
     if (s < 0)
         return false;
@@ -641,9 +672,10 @@ bool LeerIni(const char *archivo, const char *seccion, const char *clave, std::s
 
 bool EscribirIni(const char *archivo, const char *seccion, const char *clave, const char *valor)
 {
-    bool crlf;
     std::string ruta = Ruta(archivo);
-    std::vector<std::string> lineas = LeerLineas(ruta, &crlf);
+    IniEnCache &cache = CargarIni(ruta);
+    bool crlf = cache.crlf;
+    std::vector<std::string> lineas = cache.lineas;
     std::string nueva = std::string(clave) + "=" + valor;
     int s = BuscarSeccion(lineas, seccion), fin;
     if (s < 0) {
@@ -661,6 +693,9 @@ bool EscribirIni(const char *archivo, const char *seccion, const char *clave, co
     // sin la linea vacia del final que deja el ultimo salto
     while (!lineas.empty() && lineas.back().empty())
         lineas.pop_back();
+    // sin cambios (un script que reescribe el mismo valor cada fotograma): no se toca el disco
+    if (cache.existe && lineas == cache.lineas)
+        return true;
     FILE *f = fopen(ruta.c_str(), "wb");
     if (!f)
         return false;
@@ -669,6 +704,7 @@ bool EscribirIni(const char *archivo, const char *seccion, const char *clave, co
         fputs(crlf ? "\r\n" : "\n", f);
     }
     fclose(f);
+    inis.erase(ruta);  // la fecha cambio: la proxima lectura lo recarga
     return true;
 }
 
