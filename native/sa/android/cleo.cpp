@@ -95,7 +95,8 @@ static std::string modsEscrito;  // lo ultimo escrito, para no escribir lo mismo
 static UInt32 modsHora;
 
 static EstadoScript estados[NUM_SCRIPTS];
-static std::vector<UInt8 *> codigos;  // liberados al reiniciar los scripts (nueva partida, cargar)
+// el codigo de cada slot: se libera al reusar el slot (antes crecia con cada script hijo hasta cargar partida)
+static UInt8 *codigos[NUM_SCRIPTS];
 static bool pendiente;                // arrancar los de la carpeta en el proximo CTheScripts::Process
 static Int32 compartidas[0x400];      // 0AB3, 0AB4
 static std::string carpetaActual;     // 0A99
@@ -156,6 +157,23 @@ static Int32 siguienteAsa = 0x7E000001;
 Int32 NuevaAsa()
 {
     return siguienteAsa++;
+}
+
+// un texto pasado como argumento (0AB1, 0A92): el mismo texto reusa su asa, para no crecer en cada llamada
+static std::map<std::string, Int32> argumentos;
+
+static Int32 AsaDeArgumento(const char *t)
+{
+    std::map<std::string, Int32>::iterator a = argumentos.find(t);
+    if (a != argumentos.end()) {
+        std::map<Int32, std::string>::iterator m = textos.find(a->second);
+        if (m != textos.end() && m->second == t)
+            return a->second;
+    }
+    Int32 asa = NuevaAsa();
+    textos[asa] = t;
+    argumentos[t] = asa;
+    return asa;
 }
 
 // ---- parametros ----
@@ -426,7 +444,6 @@ CRunningScript *Arrancar(const std::string &ruta, bool hijo)
         free(codigo);
         return NULL;
     }
-    codigos.push_back(codigo);
     s->BaseAddressOfThisScript = codigo;
     // el nombre: el del archivo sin extension, 7 letras como CLEO
     std::string nombre = ruta.substr(ruta.find_last_of('/') + 1);
@@ -437,6 +454,7 @@ CRunningScript *Arrancar(const std::string &ruta, bool hijo)
     strncpy(s->ScriptName, nombre.c_str(), SCRIPT_TEXT_LABEL_LENGTH - 1);
     EstadoScript *e = Estado(s);
     if (e) {
+        codigos[e - estados] = codigo;
         e->cleo = true;
         e->pila.clear();
         e->archivo = base;
@@ -704,9 +722,20 @@ void ResaCleoReiniciar()
         estados[i].archivo.clear();
     }
     // Init ya vacio todos los slots: el codigo de antes no lo usa nadie
-    for (size_t i = 0; i < codigos.size(); i++)
+    for (int i = 0; i < NUM_SCRIPTS; i++) {
         free(codigos[i]);
-    codigos.clear();
+        codigos[i] = NULL;
+    }
+    // archivos, busquedas y textos de la partida anterior
+    for (std::map<Int32, FILE *>::iterator f = archivos.begin(); f != archivos.end(); ++f)
+        fclose(f->second);
+    archivos.clear();
+    for (std::map<Int32, DIR *>::iterator d = busquedas.begin(); d != busquedas.end(); ++d)
+        closedir(d->second);
+    busquedas.clear();
+    patrones.clear();
+    textos.clear();
+    argumentos.clear();
     pendiente = true;
     carpetaActual.clear();
     mods.clear();
@@ -737,6 +766,8 @@ void ResaCleoOlvidar(CRunningScript *s)
         e->cleo = false;
         e->pila.clear();
         e->archivo.clear();
+        free(codigos[e - estados]);
+        codigos[e - estados] = NULL;
     }
 }
 
@@ -931,8 +962,7 @@ bool ResaCleoComando(CRunningScript *s, Int32 orden, Int8 *r)
             Int32 v;
             if (EsTexto(Tipo(s))) {
                 Texto(s, t2, sizeof(t2));
-                v = NuevaAsa();
-                textos[v] = t2;
+                v = AsaDeArgumento(t2);
             } else {
                 v = Entero(s);
             }
@@ -1104,8 +1134,7 @@ bool ResaCleoComando(CRunningScript *s, Int32 orden, Int8 *r)
             Int32 v;
             if (EsTexto(Tipo(s))) {
                 Texto(s, t1, sizeof(t1));
-                v = NuevaAsa();
-                textos[v] = t1;
+                v = AsaDeArgumento(t1);
             } else {
                 v = Entero(s);
             }
